@@ -227,6 +227,9 @@ async function scan(wallet: string) {
 // ---------- Clean up: burn spam + close token accounts ----------
 const TOKEN_PROG_SET = new Set(TOKEN_PROGS);
 const CB_PROG = ComputeBudgetProgram.programId.toBase58();
+// Phantom adds Lighthouse assertion instructions to transactions it signs. They only check state and
+// make the transaction fail if something unexpected would happen, so they are safe to relay.
+const LIGHTHOUSE = "L2TExMFKdjpN9kozasaurPirfHy9P8sbXoAN1qA3S95";
 const MAX_BURN_USD = 25;   // anything worth more should be sold, not burned
 const MAX_ITEMS = 120;     // accounts handled per clean-up request
 const PER_TX = 10;         // accounts per transaction (also kept under the 1232-byte limit)
@@ -345,13 +348,18 @@ async function cleanupPlan(wallet: string, wanted: string[], withEmpty: boolean)
 async function relay(txB64: string) {
   let tx: Transaction;
   try { tx = Transaction.from(Buffer.from(txB64, "base64")); } catch { return { error: "bad_tx" }; }
-  if (!tx.instructions.length || tx.instructions.some((ix) => { const p = ix.programId.toBase58(); return p !== CB_PROG && !TOKEN_PROG_SET.has(p); })) return { error: "not_cleanup" };
-  if (tx.instructions.some((ix) => TOKEN_PROG_SET.has(ix.programId.toBase58()) && ix.data[0] !== 15 && ix.data[0] !== 9)) return { error: "not_cleanup" };
-  if (!tx.signatures.length || !tx.signatures[0].signature) return { error: "unsigned" };
-  try { if (!tx.verifySignatures()) return { error: "bad_signature" }; } catch { return { error: "bad_signature" }; }
+  const progs = tx.instructions.map((ix) => ix.programId.toBase58());
+  const reject = (error: string) => { console.warn("relay rejected", error, JSON.stringify(progs.map((p) => p.slice(0, 6)))); return { error }; };
+  if (!progs.length || progs.some((p) => p !== CB_PROG && p !== LIGHTHOUSE && !TOKEN_PROG_SET.has(p))) return reject("not_cleanup");
+  if (!tx.instructions.some((ix) => TOKEN_PROG_SET.has(ix.programId.toBase58()))) return reject("not_cleanup");
+  if (tx.instructions.some((ix) => TOKEN_PROG_SET.has(ix.programId.toBase58()) && ix.data[0] !== 15 && ix.data[0] !== 9)) return reject("not_cleanup");
+  if (!tx.signatures.length || !tx.signatures[0].signature) return reject("unsigned");
+  try { if (!tx.verifySignatures()) return reject("bad_signature"); } catch { return reject("bad_signature"); }
   const r: any = await rpcFull("sendTransaction", [txB64, { encoding: "base64", skipPreflight: false, preflightCommitment: "confirmed", maxRetries: 5 }]);
   if (r?.result) return { signature: r.result };
-  return { error: "send_failed", detail: String(r?.error?.message || "").slice(0, 160) };
+  const detail = String(r?.error?.message || "").slice(0, 160);
+  console.warn("relay send failed", detail);
+  return { error: "send_failed", detail };
 }
 
 const cache = new Map<string, { at: number; body: unknown }>();

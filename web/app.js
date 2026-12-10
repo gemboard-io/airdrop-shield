@@ -240,7 +240,7 @@
 
   // ---------- clean up: burn spam, close accounts, get the rent back ----------
   // The server builds and test-runs the transactions; the user's own wallet signs them.
-  var MAX_BURN = 25, picked = {}, plan = null, busy = false;
+  var MAX_BURN = 25, picked = {}, plan = null, busy = false, lastErr = "";
   function pl(n) { return n === 1 ? "" : "s"; }
   function cands() { return (data.tokens || []).filter(function (x) { return x.verdict !== "real" && (x.value == null || x.value < MAX_BURN); }); }
   function renderClean(spam) {
@@ -305,7 +305,7 @@
   $("cl-no").addEventListener("click", function () { plan = null; show("cl-confirm", false); status(esc(t("cl_cancel"))); setBusy(false); });
   $("cl-yes").addEventListener("click", function () {
     if (!plan) return;
-    var r = plan, p = wal.p;
+    var r = plan, p = wal.p; lastErr = "";
     plan = null; show("cl-confirm", false); status(esc(t("cl_sign")));
     lib().then(function (L) {
       var txs = r.txs.map(function (x) { return L.Transaction.from(b64ToBytes(x)); });
@@ -314,7 +314,10 @@
       }, Promise.resolve([]));
     }).then(function (signed) {
       return Promise.all(signed.map(function (s) {
-        return post("?send=1", { tx: bytesToB64(new Uint8Array(s.serialize())) }).then(function (j) { return j && j.signature ? j.signature : null; }).catch(function () { return null; });
+        return post("?send=1", { tx: bytesToB64(new Uint8Array(s.serialize())) }).then(function (j) {
+          if (j && j.signature) return j.signature;
+          lastErr = j && (j.detail || j.error) || "send"; return null;
+        }).catch(function () { lastErr = "network"; return null; });
       }));
     }).then(function (sigs) {
       var ok = sigs.filter(Boolean), k = sigs.length, tries = 0;
@@ -337,7 +340,7 @@
         var share = k ? good / k : 0;
         var b = Math.round(r.burn_count * share), c = Math.round((r.burn_count + r.close_count) * share);
         var msg = good ? esc(t("cl_done", { b: b, bp: pl(b), c: c, cp: pl(c), sol: (r.sol_back * share).toFixed(4) })) : "";
-        if (f) msg += (msg ? "<br>" : "") + esc(t("cl_fail", { f: f, fp: pl(f) }));
+        if (f) msg += (msg ? "<br>" : "") + esc(t("cl_fail", { f: f, fp: pl(f) })) + (lastErr ? '<br><span class="soft small">(' + esc(String(lastErr).slice(0, 120)) + ")</span>" : "");
         if (good && r.more) msg += "<br>" + esc(t("cl_more"));
         status(msg + links(), !good);
         setBusy(false);
