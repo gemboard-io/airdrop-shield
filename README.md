@@ -5,7 +5,7 @@
 
 Scammers send worthless tokens to thousands of Solana wallets. They carry names like `jupfinally.com 🎁 Airdrop`, `MAD Presale, Send upto 20 SOL`, or a fake `USDC`. The token is the bait. The real attack is the website in its name, where a "claim" button drains the wallet.
 
-Airdrop Shield is for the person who opens Phantom, sees tokens they never bought, and wonders whether they hit the jackpot. They paste their wallet address (or connect read-only) and get a plain-English answer for every token:
+Airdrop Shield is for the person who opens Phantom, sees tokens they never bought, and wonders whether they hit the jackpot. They paste their wallet address (or connect their wallet) and get a plain-English answer for every token:
 
 - 🔴 **Scam airdrop:** the name pushes a site, a claim or a reward, copies a famous coin, or CoinGecko flags it as a honeypot.
 - 🟡 **Junk:** no price, or under $1,000 of liquidity. It can't really be sold.
@@ -13,7 +13,9 @@ Airdrop Shield is for the person who opens Phantom, sees tokens they never bough
 
 It also says what to do: never visit the site, never "claim", hide or burn the tokens from inside your wallet app, and roughly how much SOL is locked in the spam token accounts. Results can be shared as an image that shows only counts, never the address. The page is in English and Japanese.
 
-Nothing is signed and nothing is stored. Token names are shown as plain text on purpose, so none of the phishing links can be clicked.
+Then, if they want, **Clean up** burns the spam and closes those token accounts in transactions their own wallet signs, so the SOL deposit locked in each account comes back to them.
+
+Checking is read-only and nothing is stored. Token names are shown as plain text on purpose, so none of the phishing links can be clicked.
 
 Airdrop Shield is built by [GemBoard](https://gemboard.io), a free A–F safety grader for new coins.
 
@@ -21,10 +23,11 @@ Airdrop Shield is built by [GemBoard](https://gemboard.io), a free A–F safety 
 
 ## What was built for the Long Tail hackathon (from Dec 1, 2026)
 
-GemBoard (gemboard.io) existed before the hackathon as a coin safety board. **Airdrop Shield is a new, separate feature built from Dec 9, 2026**, and everything in this repo is that new feature:
+GemBoard (gemboard.io) existed before the hackathon as a coin safety board. **Airdrop Shield is a new, separate feature built from Dec 9, 2026 (Clean up added Dec 10)**, and everything in this repo is that new feature:
 
 - `supabase/functions/airdrop-shield/`: a new scanner API that combines Solana RPC, Solana onchain metadata and the CoinGecko onchain API into one verdict per token.
-- `web/`: a new standalone page (live at gemboard.io/airdrops/) with read-only wallet connect, verdict tables, advice, share card, and English and Japanese text.
+- `web/`: a new standalone page (live at gemboard.io/airdrops/) with wallet connect, verdict tables, advice, share card, and English and Japanese text.
+- **Clean up** (Dec 10): burn spam tokens and close their accounts to get the rent back, signed in the user's own wallet.
 
 GemBoard's existing grading engine, board and site are not part of this submission. The only link to them is a "Safety grade →" button on real tokens.
 
@@ -46,7 +49,13 @@ CoinGecko data decides which tokens are real.
 - **Onchain token names:** many spam tokens are unknown to any market data provider, so the scanner derives each mint's **Metaplex metadata PDA** (`findProgramAddressSync`), batch-reads them with `getMultipleAccounts`, and decodes name and symbol from the raw account data. For Token-2022 mints it reads the `tokenMetadata` extension.
 - **Mint and freeze authority:** read from the parsed mint account. "Dev can still mint" and "Dev can freeze wallets" are shown on junk tokens.
 - **Rent locked in spam:** each token account holds a rent deposit of about 0.00204 SOL. The app adds this up across spam and empty accounts, so users know burning the spam from inside their own wallet app gives SOL back.
-- **Read-only wallet connect:** Phantom, Solflare or Backpack `connect()` is used only to get the public address. Nothing is ever signed.
+- **Wallet connect:** Phantom, Solflare or Backpack `connect()` gets the public address for the check. Nothing is signed during a check.
+- **Clean up (burn + close, signed by the user):**
+  - `POST ?cleanup=1` builds transactions with SPL Token / Token-2022 `BurnChecked` (instruction 15) and `CloseAccount` (instruction 9), plus a small compute-unit price. The rent deposit (about 0.00204 SOL per account) goes back to the wallet.
+  - Safety rules are enforced on the server, not trusted from the browser: only tokens the scanner itself marks scam or junk, worth under $25, can be burned. Real tokens, SOL, USDC, USDT, NFTs and frozen accounts are never included.
+  - Every transaction is run through `simulateTransaction` before it is shown to the user. If a batch fails, each account is tested alone and the ones that can't be burned are left out.
+  - The user reviews the list, sees the SOL coming back and the network fee, then approves in their own wallet (`signAllTransactions`). The page sends the signed transactions through `POST ?send=1`, which relays only signed, valid transactions that contain nothing but compute-budget, burn and close instructions, then tracks confirmation with `getSignatureStatuses`.
+  - The browser uses a small local bundle of `@solana/web3.js` (`web/sol-tx.min.js`, the `Transaction` class only), loaded only when the user starts a clean-up.
 
 ## Run it yourself
 
@@ -88,11 +97,17 @@ To deploy: `supabase functions deploy airdrop-shield --no-verify-jwt`, then `sup
 
 `GET /airdrop-shield?health=1` reports whether a CoinGecko key is configured. It never returns the key.
 
+Clean up:
+
+- `POST /airdrop-shield?cleanup=1` with `{"wallet": "...", "mints": ["..."], "empty": true}` returns unsigned, simulated transactions (base64) plus `burn_count`, `close_count`, `sol_back`, `fee_sol` and any `skipped` tokens with a reason.
+- `POST /airdrop-shield?send=1` with `{"tx": "<signed base64>"}` relays a signed clean-up transaction and returns its `signature`.
+- `GET /airdrop-shield?status=<sig1>,<sig2>` returns confirmation status.
+
 ## Screenshots
 
-| Results | Mobile | Share card |
+| Results | Clean up | Share card |
 |---|---|---|
-| ![results](docs/2-results.png) | ![mobile](docs/3-mobile.png) | ![card](docs/4-share-card.png) |
+| ![results](docs/2-results.png) | ![clean up](docs/5-cleanup.png) | ![card](docs/4-share-card.png) |
 
 The screenshots show a scan of a well-known public Solana wallet with over 1,000 tokens.
 
@@ -100,7 +115,8 @@ The screenshots show a scan of a well-known public Solana wallet with over 1,000
 
 - Up to 200 token types are checked per wallet. The page says how many were checked.
 - "Scam" is a pattern match on bait names, copied tickers and CoinGecko's honeypot flag. "Junk" means no real market. Neither is a guarantee, and a "real" token can still be a bad investment. These are automated checks, not financial advice.
-- The scanner shows the SOL locked in spam accounts but does not burn or close anything. Users should do that from inside their own wallet app.
+- Clean up handles up to 120 accounts per round; a wallet with more spam just runs it again. Burning is permanent, so anything worth $1 or more starts unticked and anything worth $25 or more can't be burned at all.
+- Clean up was tested by simulating every generated transaction against a real public wallet with 170+ spam tokens (all burns and closes succeed in simulation). Real signing depends on the user's wallet app.
 
 ## License
 

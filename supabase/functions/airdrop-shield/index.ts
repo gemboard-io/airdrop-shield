@@ -10,9 +10,19 @@
 //    - CoinGecko token info (trust score, holders, honeypot flag) when CoinGecko knows the token.
 // 4. Each token gets a plain-English verdict: scam airdrop, junk, or real.
 //
-// Read-only: nothing is signed, nothing is stored. The wallet address is never logged.
+// The scan is read-only: nothing is signed, nothing is stored. The wallet address is never logged.
+//
+// Clean up (optional, the user's own wallet signs):
+// POST /airdrop-shield?cleanup=1  {wallet, mints:[...], empty:true}
+//   Builds unsigned transactions that burn the chosen scam/junk tokens and close their token
+//   accounts (plus empty accounts), so the rent deposit goes back to the wallet. Only tokens this
+//   scanner itself marks scam or junk, worth under $25, can be included. Every transaction is
+//   simulated before it is returned.
+// POST /airdrop-shield?send=1  {tx}  relays a transaction the user signed (token burn/close only).
+// GET  /airdrop-shield?status=sig1,sig2  confirmation status.
 
-import { PublicKey } from "npm:@solana/web3.js@1.95.3";
+import { Buffer } from "node:buffer";
+import { ComputeBudgetProgram, PublicKey, Transaction, TransactionInstruction } from "npm:@solana/web3.js@1.95.3";
 
 const CG_KEY = Deno.env.get("COINGECKO_API_KEY") || "";
 // Paid/Analyst keys use pro-api; without a key we fall back to CoinGecko's public onchain API (GeckoTerminal).
@@ -24,7 +34,7 @@ const MAX_TOKENS = 200;      // token accounts looked at per wallet
 const MAX_INFO = CG_KEY ? 40 : 8; // CoinGecko token-info lookups per scan (fewer on the public API)
 const RENT_SOL = 0.00203928; // rent locked in one token account
 
-const CORS = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "GET, OPTIONS", "Access-Control-Allow-Headers": "content-type" };
+const CORS = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "GET, POST, OPTIONS", "Access-Control-Allow-Headers": "content-type" };
 const json = (d: unknown, status = 200, extra: Record<string, string> = {}) =>
   new Response(JSON.stringify(d), { status, headers: { "content-type": "application/json", ...CORS, ...extra } });
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -50,6 +60,17 @@ async function rpc(method: string, params: unknown[]) {
     return j?.result ?? null;
   }
   return null;
+}
+
+// Same call, but keeps the RPC error (needed for simulation and sending).
+async function rpcFull(method: string, params: unknown[]) {
+  for (let i = 0; i < 3; i++) {
+    const r = await fetch(RPC, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) }).catch(() => null);
+    if (r && r.status === 429) { await sleep(1200 * (i + 1)); continue; }
+    if (!r) return { error: { message: "network" } };
+    return await r.json().catch(() => ({ error: { message: "bad_json" } }));
+  }
+  return { error: { message: "rate_limited" } };
 }
 
 async function cg(path: string) {
@@ -200,16 +221,174 @@ async function scan(wallet: string) {
   };
 }
 
+// ---------- Clean up: burn spam + close token accounts ----------
+const TOKEN_PROG_SET = new Set(TOKEN_PROGS);
+const CB_PROG = ComputeBudgetProgram.programId.toBase58();
+const MAX_BURN_USD = 25;   // anything worth more should be sold, not burned
+const MAX_ITEMS = 120;     // accounts handled per clean-up request
+const PER_TX = 10;         // accounts per transaction (also kept under the 1232-byte limit)
+const PRIORITY = 20_000;   // micro-lamports per compute unit (a fraction of a cent per transaction)
+
+type Item = { kind: "burn" | "close"; account: string; mint: string; prog: string; raw: string; dec: number; lamports: number };
+
+function itemIxs(it: Item, owner: PublicKey) {
+  const prog = new PublicKey(it.prog), acct = new PublicKey(it.account);
+  const out: TransactionInstruction[] = [];
+  if (it.kind === "burn") {
+    // BurnChecked (instruction 15): amount u64 + decimals u8. Works for SPL Token and Token-2022.
+    const d = new Uint8Array(10);
+    d[0] = 15; new DataView(d.buffer).setBigUint64(1, BigInt(it.raw), true); d[9] = it.dec;
+    out.push(new TransactionInstruction({ programId: prog, data: Buffer.from(d), keys: [
+      { pubkey: acct, isSigner: false, isWritable: true },
+      { pubkey: new PublicKey(it.mint), isSigner: false, isWritable: true },
+      { pubkey: owner, isSigner: true, isWritable: false },
+    ] }));
+  }
+  // CloseAccount (instruction 9): the rent deposit goes back to the owner.
+  out.push(new TransactionInstruction({ programId: prog, data: Buffer.from([9]), keys: [
+    { pubkey: acct, isSigner: false, isWritable: true },
+    { pubkey: owner, isSigner: false, isWritable: true },
+    { pubkey: owner, isSigner: true, isWritable: false },
+  ] }));
+  return out;
+}
+
+function buildTx(items: Item[], owner: PublicKey, blockhash: string, units: number) {
+  const tx = new Transaction({ feePayer: owner, recentBlockhash: blockhash });
+  tx.add(ComputeBudgetProgram.setComputeUnitLimit({ units }), ComputeBudgetProgram.setComputeUnitPrice({ microLamports: PRIORITY }));
+  for (const it of items) tx.add(...itemIxs(it, owner));
+  return tx;
+}
+const b64 = (tx: Transaction) => tx.serialize({ requireAllSignatures: false, verifySignatures: false }).toString("base64");
+const fits = (tx: Transaction) => { try { return tx.serializeMessage().length + 1 + 64 <= 1232; } catch { return false; } };
+
+async function simulate(tx: Transaction) {
+  const r: any = await rpcFull("simulateTransaction", [b64(tx), { encoding: "base64", sigVerify: false, replaceRecentBlockhash: true, commitment: "confirmed" }]);
+  const v = r?.result?.value;
+  if (!v) return { ok: false, units: 0, err: r?.error?.message || "simulate_failed" };
+  return { ok: v.err == null, units: Number(v.unitsConsumed || 0), err: v.err ? JSON.stringify(v.err).slice(0, 120) : null };
+}
+
+async function cleanupPlan(wallet: string, wanted: string[], withEmpty: boolean) {
+  const owner = new PublicKey(wallet);
+  // Verdicts come from this scanner, never from the request: a "real" token can't be burned.
+  const hit = cache.get(wallet);
+  const s: any = hit && Date.now() - hit.at < 120_000 ? hit.body : await scan(wallet);
+  if (s.error) return s;
+  const burnable = new Map<string, any>();
+  for (const t of s.tokens || []) if (t.verdict !== "real" && (t.value == null || t.value < MAX_BURN_USD)) burnable.set(t.mint, t);
+  const want = new Set(wanted);
+  const skipped: { mint: string; reason: string }[] = [];
+  for (const m of want) if (!burnable.has(m)) skipped.push({ mint: m, reason: "not_allowed" });
+
+  // Fresh token accounts, straight from the chain.
+  const lists = await Promise.all(TOKEN_PROGS.map((p) => rpc("getTokenAccountsByOwner", [wallet, { programId: p }, { encoding: "jsonParsed", commitment: "confirmed" }])));
+  const items: Item[] = [];
+  lists.forEach((l, k) => {
+    for (const acc of l?.value || []) {
+      const info = acc?.account?.data?.parsed?.info;
+      if (!info?.mint || info.isNative || KNOWN.has(info.mint) || info.owner !== wallet) continue;
+      const raw = String(info.tokenAmount?.amount ?? "0"), dec = Number(info.tokenAmount?.decimals ?? 0);
+      const base = { account: acc.pubkey, mint: info.mint, prog: TOKEN_PROGS[k], raw, dec, lamports: Number(acc.account.lamports || 0) };
+      if (info.state === "frozen") { if (want.has(info.mint)) skipped.push({ mint: info.mint, reason: "frozen" }); continue; }
+      if (raw === "0") { if (withEmpty) items.push({ kind: "close", ...base }); continue; }
+      if (want.has(info.mint) && burnable.has(info.mint)) items.push({ kind: "burn", ...base });
+    }
+  });
+  // Burns first (they matter most to the user), then empty accounts.
+  items.sort((a, b) => (a.kind === b.kind ? 0 : a.kind === "burn" ? -1 : 1));
+  const todo = items.slice(0, MAX_ITEMS);
+
+  const bh: any = await rpc("getLatestBlockhash", [{ commitment: "confirmed" }]);
+  if (!bh?.value?.blockhash) return { error: "rpc_busy" };
+  const blockhash = bh.value.blockhash;
+
+  // Group into transactions that fit, simulate each, and drop accounts that fail on their own.
+  const groups: Item[][] = [];
+  let cur: Item[] = [];
+  for (const it of todo) {
+    const next = [...cur, it];
+    if (next.length > PER_TX || !fits(buildTx(next, owner, blockhash, 1_400_000))) { if (cur.length) groups.push(cur); cur = [it]; }
+    else cur = next;
+  }
+  if (cur.length) groups.push(cur);
+
+  const ready: { items: Item[]; units: number }[] = [];
+  for (const g of groups) {
+    const sim = await simulate(buildTx(g, owner, blockhash, 1_400_000));
+    if (sim.ok) { ready.push({ items: g, units: sim.units }); continue; }
+    const good: Item[] = []; let units = 0;
+    for (const it of g) {
+      const one = await simulate(buildTx([it], owner, blockhash, 1_400_000));
+      if (one.ok) { good.push(it); units += one.units; } else skipped.push({ mint: it.mint, reason: "simulation_failed" });
+    }
+    if (good.length) ready.push({ items: good, units });
+  }
+
+  const txs = ready.map((r) => b64(buildTx(r.items, owner, blockhash, Math.min(1_400_000, Math.ceil(r.units * 1.5) + 5000))));
+  const done = ready.flatMap((r) => r.items);
+  const lamportsBack = done.reduce((a, it) => a + it.lamports, 0);
+  const feeLamports = ready.reduce((a, r) => a + 5000 + Math.ceil(((Math.ceil(r.units * 1.5) + 5000) * PRIORITY) / 1e6), 0);
+  return {
+    txs, blockhash, last_valid_block_height: bh.value.lastValidBlockHeight,
+    burn: done.filter((i) => i.kind === "burn").map((i) => i.mint),
+    burn_count: done.filter((i) => i.kind === "burn").length, close_count: done.filter((i) => i.kind === "close").length,
+    sol_back: +(lamportsBack / 1e9).toFixed(5), fee_sol: +(feeLamports / 1e9).toFixed(6),
+    skipped, more: items.length > todo.length,
+  };
+}
+
+// Relay a signed transaction, but only one that does nothing except burn/close tokens.
+async function relay(txB64: string) {
+  let tx: Transaction;
+  try { tx = Transaction.from(Buffer.from(txB64, "base64")); } catch { return { error: "bad_tx" }; }
+  if (!tx.instructions.length || tx.instructions.some((ix) => { const p = ix.programId.toBase58(); return p !== CB_PROG && !TOKEN_PROG_SET.has(p); })) return { error: "not_cleanup" };
+  if (tx.instructions.some((ix) => TOKEN_PROG_SET.has(ix.programId.toBase58()) && ix.data[0] !== 15 && ix.data[0] !== 9)) return { error: "not_cleanup" };
+  if (!tx.signatures.length || !tx.signatures[0].signature) return { error: "unsigned" };
+  try { if (!tx.verifySignatures()) return { error: "bad_signature" }; } catch { return { error: "bad_signature" }; }
+  const r: any = await rpcFull("sendTransaction", [txB64, { encoding: "base64", skipPreflight: false, preflightCommitment: "confirmed", maxRetries: 5 }]);
+  if (r?.result) return { signature: r.result };
+  return { error: "send_failed", detail: String(r?.error?.message || "").slice(0, 160) };
+}
+
 const cache = new Map<string, { at: number; body: unknown }>();
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response(null, { headers: CORS });
   const url = new URL(req.url);
-  const wallet = (url.searchParams.get("wallet") || "").trim();
   if (url.searchParams.has("health")) return json({ ok: true, coingecko_key: !!CG_KEY });
+
+  if (url.searchParams.has("status")) {
+    const sigs = (url.searchParams.get("status") || "").split(",").filter((x) => /^[1-9A-HJ-NP-Za-km-z]{60,100}$/.test(x)).slice(0, 20);
+    if (!sigs.length) return json({ error: "bad_sig" }, 400);
+    const r: any = await rpc("getSignatureStatuses", [sigs, { searchTransactionHistory: false }]);
+    return json({ statuses: (r?.value || []).map((v: any, i: number) => ({ sig: sigs[i], status: v?.confirmationStatus || null, err: v?.err ? true : false })) });
+  }
+  if (req.method === "POST" && url.searchParams.has("send")) {
+    const body: any = await req.json().catch(() => ({}));
+    if (typeof body.tx !== "string" || body.tx.length > 3000) return json({ error: "bad_tx" }, 400);
+    const r: any = await relay(body.tx);
+    return json(r, r.error ? 400 : 200);
+  }
+  if (req.method === "POST" && url.searchParams.has("cleanup")) {
+    const body: any = await req.json().catch(() => ({}));
+    const w = String(body.wallet || "").trim();
+    if (!SOL_ADDR.test(w)) return json({ error: "bad_wallet" }, 400);
+    try { new PublicKey(w); } catch { return json({ error: "bad_wallet" }, 400); }
+    const mints = (Array.isArray(body.mints) ? body.mints : []).filter((m: unknown) => typeof m === "string" && SOL_ADDR.test(m)).slice(0, 300);
+    try {
+      const r: any = await cleanupPlan(w, mints, body.empty !== false);
+      return json(r, r.error ? 503 : 200);
+    } catch (e) {
+      console.error("cleanup failed", String(e).slice(0, 200));
+      return json({ error: "server" }, 500);
+    }
+  }
+
+  const wallet = (url.searchParams.get("wallet") || "").trim();
   if (!SOL_ADDR.test(wallet)) return json({ error: "bad_wallet" }, 400);
   try { new PublicKey(wallet); } catch { return json({ error: "bad_wallet" }, 400); }
   const hit = cache.get(wallet);
-  if (hit && Date.now() - hit.at < 60_000) return json(hit.body, 200, { "Cache-Control": "public, max-age=60" });
+  if (hit && Date.now() - hit.at < 60_000 && !url.searchParams.has("fresh")) return json(hit.body, 200, { "Cache-Control": "public, max-age=60" });
   try {
     const body: any = await scan(wallet);
     if (body.error) return json(body, 503);

@@ -11,7 +11,7 @@ a{color:var(--gold)}
 main,.top,.foot{max-width:960px;margin:0 auto;padding:0 20px}
 .hidden{display:none!important}
 .soft{color:var(--soft)} .small{font-size:13px}
-.red{color:var(--red)} .green{color:var(--green)}
+.red{color:var(--red)} .green{color:var(--green)} .gold{color:var(--gold)}
 
 .top{display:flex;justify-content:space-between;align-items:center;padding-top:18px;padding-bottom:12px;border-bottom:3px double var(--ink)}
 .brand{font:400 18px Michroma,var(--sans);color:var(--ink);text-decoration:none;letter-spacing:.04em}
@@ -74,3 +74,12 @@ summary{cursor:pointer;font:600 13px var(--mono);text-transform:uppercase;letter
   .tiles div:nth-child(-n+2){border-bottom:1px solid var(--rule)}
   .hide-m{display:none}
 }
+
+.clean{border:1px solid var(--gold);padding:4px 18px 16px;margin:22px 0}
+.clean .sum{font:600 15px var(--mono)}
+.btn.gold{background:var(--gold);border-color:var(--gold);color:var(--paper)}
+.cl-rows{max-height:320px;overflow:auto;border-top:1px solid var(--rule)}
+.cl-rows label{display:flex;gap:10px;align-items:baseline;padding:6px 2px;border-bottom:1px solid var(--rule);font:13px var(--mono);cursor:pointer}
+.cl-rows label span{flex:1;word-break:break-word}
+.cl-rows label i{font-style:normal;color:var(--soft);white-space:nowrap}
+#cl-status a{word-break:break-all}
