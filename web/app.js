@@ -12,7 +12,8 @@
       lede: "Scammers drop worthless tokens into thousands of wallets with names like “🎁 Airdrop — claim now” or a fake website. Paste your Solana wallet and see, in plain English, which tokens are scam airdrops, which are junk, and which are real.",
       ph: "Your Solana wallet address", check: "Check wallet",
       connect: "Or connect a wallet (read-only)", connect_note: "Checking only reads your address. You sign nothing unless you choose Clean up.",
-      no_wallet: "No Solana wallet found in this browser. Paste your address instead.",
+      no_wallet: "No Solana wallet found in this browser. On a phone, open this page inside your wallet app's browser. To just check, paste your address instead.",
+      open_phantom: "Open in Phantom", open_solflare: "Open in Solflare",
       privacy: "Checking is read-only, and we don't store your address. Clean up is optional and always approved in your own wallet.",
       loading: "Checking every token in the wallet against CoinGecko market data and the Solana chain… this can take up to a minute for busy wallets.",
       headline: "{s} scam airdrop{sp} · {j} junk · {r} real",
@@ -68,7 +69,8 @@
       lede: "詐欺師は「🎁エアドロップ — 今すぐ受け取り」や偽サイトのアドレスのような名前の無価値なトークンを、何千ものウォレットに送りつけています。Solanaのウォレットアドレスを貼り付けるだけで、どれが詐欺エアドロップで、どれがジャンクで、どれが本物かを分かりやすく表示します。",
       ph: "あなたのSolanaウォレットアドレス", check: "診断する",
       connect: "またはウォレットを接続（読み取り専用）", connect_note: "診断はアドレスを読み取るだけです。「お掃除」を選ばない限り署名は不要です。",
-      no_wallet: "このブラウザにSolanaウォレットが見つかりません。アドレスを貼り付けてください。",
+      no_wallet: "このブラウザにSolanaウォレットが見つかりません。スマホの場合は、ウォレットアプリ内のブラウザでこのページを開いてください。診断だけならアドレスを貼り付けてください。",
+      open_phantom: "Phantomで開く", open_solflare: "Solflareで開く",
       privacy: "診断は読み取り専用で、アドレスも保存しません。「お掃除」は任意で、必ずご自身のウォレットで承認します。",
       loading: "ウォレット内のすべてのトークンを、CoinGeckoの市場データとSolanaチェーンで確認しています…トークンが多いウォレットは最大1分ほどかかります。",
       headline: "詐欺エアドロップ{s}件 · ジャンク{j}件 · 本物{r}件",
@@ -167,13 +169,22 @@
   // Connect asks the wallet for its public address only. Signing happens only in Clean up, and only after the user approves.
   function connectWallet() {
     var p = (window.phantom && window.phantom.solana) || window.solflare || window.backpack || window.solana;
-    if (!p || !p.connect) { $("err").textContent = t("no_wallet"); show("err", true); return Promise.resolve(null); }
+    if (!p || !p.connect) { noWallet(); return Promise.resolve(null); }
     return Promise.resolve(p.connect()).then(function (r) {
       var pk = (r && r.publicKey) || p.publicKey;
       var a = pk && pk.toString ? pk.toString() : "";
       wal = a ? { p: p, addr: a } : null;
       return wal;
     }).catch(function () { return null; });
+  }
+  // No wallet in this browser (most phones): offer to reopen this page inside the Phantom or Solflare app.
+  function noWallet() {
+    var here = location.origin + location.pathname + (cur ? "?wallet=" + encodeURIComponent(cur) : "");
+    var u = encodeURIComponent(here), ref = encodeURIComponent(location.origin);
+    var html = esc(t("no_wallet")) + '<p class="actions"><a class="btn" href="https://phantom.app/ul/browse/' + u + "?ref=" + ref + '">' + esc(t("open_phantom")) +
+      '</a> <a class="btn out" href="https://solflare.com/ul/v1/browse/' + u + "?ref=" + ref + '">' + esc(t("open_solflare")) + "</a></p>";
+    if (data && !$("clean").classList.contains("hidden")) { status(html, true); return; }
+    $("err").innerHTML = html; show("err", true); $("err").scrollIntoView({ behavior: "smooth", block: "center" });
   }
   $("connect").addEventListener("click", function () {
     connectWallet().then(function (w) { if (w) { $("addr").value = w.addr; scan(w.addr); } });
