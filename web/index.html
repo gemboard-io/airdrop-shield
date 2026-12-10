@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Airdrop Shield: find the scam tokens in your Solana wallet — GemBoard</title>
+<meta name="description" content="Got tokens in your Solana wallet you never bought? Paste your address and see which are scam airdrops, which are junk, and which are real. Free and read-only. Market data by CoinGecko.">
+<link rel="canonical" href="https://gemboard.io/airdrops/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<meta property="og:title" content="Airdrop Shield — find the scam tokens in your Solana wallet">
+<meta property="og:description" content="Got random tokens you never bought? Paste your wallet and see which are scams before you click anything. Free, read-only.">
+<meta property="og:url" content="https://gemboard.io/airdrops/">
+<meta property="og:image" content="https://gemboard.io/airdrops/og.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#0A0A0A">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Michroma&family=IBM+Plex+Mono:wght@400;500;600;700&family=IBM+Plex+Sans:wght@400;600&family=IBM+Plex+Sans+JP:wght@400;600&display=swap">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="https://gemboard.io/"><span class="gem">◆</span> GemBoard</a>
+  <div class="lang"><button type="button" data-l="en">EN</button><button type="button" data-l="ja">日本語</button></div>
+</header>
+
+<main>
+  <section class="hero">
+    <div class="kicker" data-i="kicker"></div>
+    <h1 data-i="title"></h1>
+    <p class="lede" data-i="lede"></p>
+    <form id="f" class="scan">
+      <input id="addr" required autocomplete="off" spellcheck="false" data-ph="ph">
+      <button class="btn" type="submit" data-i="check"></button>
+    </form>
+    <p class="or"><button type="button" class="link" id="connect" data-i="connect"></button> <span class="soft" data-i="connect_note"></span></p>
+    <p class="soft small" data-i="privacy"></p>
+  </section>
+
+  <section id="loading" class="hidden">
+    <div class="spin"></div>
+    <p data-i="loading"></p>
+  </section>
+
+  <section id="err" class="hidden callout bad"></section>
+
+  <section id="out" class="hidden">
+    <h2 id="headline"></h2>
+    <div class="tiles" id="tiles"></div>
+    <div class="callout" id="advice"></div>
+
+    <div id="scam-box">
+      <h3 class="red" data-i="scam_h"></h3>
+      <p class="soft" data-i="scam_p"></p>
+      <div class="tbl"><table><thead><tr><th data-i="th_token"></th><th data-i="th_why"></th><th class="hide-m" data-i="th_mint"></th></tr></thead><tbody id="scam-rows"></tbody></table></div>
+    </div>
+
+    <details id="junk-box">
+      <summary><span data-i="junk_h"></span> <b id="junk-n"></b></summary>
+      <p class="soft" data-i="junk_p"></p>
+      <div class="tbl"><table><thead><tr><th data-i="th_token"></th><th data-i="th_why"></th><th class="hide-m" data-i="th_mint"></th></tr></thead><tbody id="junk-rows"></tbody></table></div>
+    </details>
+
+    <div id="real-box">
+      <h3 class="green" data-i="real_h"></h3>
+      <p class="soft" data-i="real_p"></p>
+      <div class="tbl"><table><thead><tr><th data-i="th_token"></th><th class="r" data-i="th_value"></th><th class="r hide-m" data-i="th_liq"></th><th></th></tr></thead><tbody id="real-rows"></tbody></table></div>
+    </div>
+
+    <div id="share">
+      <h3 data-i="share_h"></h3>
+      <canvas id="card" width="1200" height="630"></canvas>
+      <p class="actions"><button type="button" class="btn" id="share-btn" data-i="share_btn"></button> <a class="btn out" id="share-x" target="_blank" rel="noopener" data-i="share_x"></a></p>
+      <p class="soft small" data-i="share_note"></p>
+    </div>
+    <p class="soft small" id="meta"></p>
+  </section>
+
+  <section class="how">
+    <h2 data-i="how_h"></h2>
+    <ol>
+      <li data-i="how1"></li>
+      <li data-i="how2"></li>
+      <li data-i="how3"></li>
+      <li data-i="how4"></li>
+    </ol>
+  </section>
+</main>
+
+<footer class="foot">
+  <p><span data-i="attr"></span> <a href="https://www.coingecko.com/en/api" target="_blank" rel="noopener">CoinGecko</a> · <span data-i="attr2"></span></p>
+  <p class="soft"><span data-i="nfa"></span> · <a href="https://gemboard.io/">gemboard.io</a> · <a href="https://github.com/gemboard-io/airdrop-shield" target="_blank" rel="noopener" data-i="source"></a></p>
+</footer>
+<script src="app.js"></script>
+</body>
+</html>
