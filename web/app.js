@@ -248,7 +248,8 @@
   function sel() { return cands().filter(function (x) { return picked[x.mint]; }).map(function (x) { return x.mint; }); }
   function cleanSum() {
     var n = sel().length, e = data.empty_accounts || 0;
-    $("cl-sum").textContent = t("cl_sum", { n: n, np: pl(n), e: e, ep: pl(e), sol: ((n + e) * 0.00204).toFixed(3) });
+    var sol = (data.empty_sol || 0) + cands().filter(function (x) { return picked[x.mint]; }).reduce(function (a, x) { return a + (x.rent_sol || 0); }, 0);
+    $("cl-sum").textContent = t("cl_sum", { n: n, np: pl(n), e: e, ep: pl(e), sol: sol.toFixed(sol < 0.01 ? 4 : 3) });
     var mine = wal && wal.addr === cur;
     $("cl-btn").textContent = !mine ? t("cl_connect") : n ? t("cl_go", { n: n, np: pl(n) }) : t("cl_go_empty", { e: e, ep: pl(e) });
     $("cl-btn").disabled = busy || (mine && !n && !e);

@@ -32,7 +32,6 @@ const META_PROG = new PublicKey("metaqbxxUerdq28cj1RbAWkYQm3ybzjb6a8bt518x1s");
 const TOKEN_PROGS = ["TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA", "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"];
 const MAX_TOKENS = 200;      // token accounts looked at per wallet
 const MAX_INFO = CG_KEY ? 40 : 8; // CoinGecko token-info lookups per scan (fewer on the public API)
-const RENT_SOL = 0.00203928; // rent locked in one token account
 
 const CORS = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "GET, POST, OPTIONS", "Access-Control-Allow-Headers": "content-type" };
 const json = (d: unknown, status = 200, extra: Record<string, string> = {}) =>
@@ -161,15 +160,18 @@ async function scan(wallet: string) {
   const [a, b] = await Promise.all(TOKEN_PROGS.map((p) => rpc("getTokenAccountsByOwner", [wallet, { programId: p }, { encoding: "jsonParsed", commitment: "confirmed" }])));
   if (a == null && b == null) return { error: "rpc_busy" };
   const bal: Record<string, number> = {};
-  let nfts = 0, accounts = 0, empty = 0;
+  const rent: Record<string, number> = {}; // lamports held by each mint's token accounts (their rent deposit)
+  let nfts = 0, accounts = 0, empty = 0, emptyLamports = 0;
   for (const acc of [...(a?.value || []), ...(b?.value || [])]) {
     const info = acc?.account?.data?.parsed?.info;
     if (!info?.mint) continue;
     accounts++;
     const amt = Number(info.tokenAmount?.uiAmount || 0);
-    if (amt <= 0) { empty++; continue; }
+    const lam = Number(acc?.account?.lamports || 0);
+    if (amt <= 0) { if (!info.isNative && !KNOWN.has(info.mint)) { empty++; emptyLamports += lam; } continue; }
     if (Number(info.tokenAmount?.decimals) === 0 && amt === 1) { nfts++; continue; } // NFT
     bal[info.mint] = (bal[info.mint] || 0) + amt;
+    rent[info.mint] = (rent[info.mint] || 0) + lam;
   }
   const all = Object.keys(bal);
   const mints = all.filter((m) => !KNOWN.has(m)).slice(0, MAX_TOKENS);
@@ -204,17 +206,18 @@ async function scan(wallet: string) {
       if (md.freeze) flags.push("freeze");
     }
     const verdict = !junk ? "real" : flags.some((f) => f === "lure" || f === "copycat" || f === "honeypot") ? "scam" : "junk";
-    return { mint: m, symbol, name, amount: bal[m], value, liq: x?.liq ?? null, vol24: x?.vol24 ?? null, gt_score: inf?.gt_score ?? null, holders: inf?.holders ?? null, verdict, flags };
+    return { mint: m, symbol, name, amount: bal[m], rent_sol: +((rent[m] || 0) / 1e9).toFixed(6), value, liq: x?.liq ?? null, vol24: x?.vol24 ?? null, gt_score: inf?.gt_score ?? null, holders: inf?.holders ?? null, verdict, flags };
   });
   const order: Record<string, number> = { scam: 0, junk: 1, real: 2 };
   tokens.sort((p, q) => order[p.verdict] - order[q.verdict] || (q.value ?? 0) - (p.value ?? 0));
   const n = (v: string) => tokens.filter((t) => t.verdict === v).length;
-  const junkAccounts = n("scam") + n("junk");
+  // Real deposits, read from each account (older accounts hold ~0.00204 SOL, newer ones less).
+  const spamLamports = tokens.filter((t) => t.verdict !== "real").reduce((a, t) => a + (rent[t.mint] || 0), 0);
   return {
     wallet_tokens: all.length + nfts, checked: mints.length, nfts,
     counts: { scam: n("scam"), junk: n("junk"), real: n("real") },
     // Closing a spam token's account returns its rent deposit to the wallet.
-    reclaimable_sol: +((junkAccounts + empty) * RENT_SOL).toFixed(4), empty_accounts: empty, token_accounts: accounts,
+    reclaimable_sol: +((spamLamports + emptyLamports) / 1e9).toFixed(4), empty_accounts: empty, empty_sol: +(emptyLamports / 1e9).toFixed(5), token_accounts: accounts,
     tokens,
     source: { market: CG_KEY ? "CoinGecko API (onchain)" : "CoinGecko onchain data via GeckoTerminal public API", chain: "Solana mainnet RPC" },
     at: new Date().toISOString(),
