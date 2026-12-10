@@ -1,6 +1,7 @@
 # 🛡️ Airdrop Shield: find the scam tokens in your Solana wallet
 
-**Live app: https://gemboard.io/airdrops/**
+**Live app: https://gemboard.io/airdrops/**  
+**Demo video (1:23): https://x.com/gemboardio/status/2130896273733546019**
 
 Scammers send worthless tokens to thousands of Solana wallets. They carry names like `jupfinally.com 🎁 Airdrop`, `MAD Presale, Send upto 20 SOL`, or a fake `USDC`. The token is the bait. The real attack is the website in its name, where a "claim" button drains the wallet.
 
